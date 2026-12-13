@@ -62,6 +62,7 @@ import { buildProxyProtocolListenerWrappers } from "./proxy-protocol";
 import { isReservedL4Port } from "./l4-reserved-ports";
 import { buildDnsChallengeConfig, type DnsProviderCredentials } from "./dns-providers";
 import { parseStoredCertificateProviderOptions } from "./certificate-provider-options";
+import { effectiveAcmeKeyType } from "./acme-key-types";
 import { syncInstances } from "./instance-sync";
 import { noteCaddyApplyFailure } from "./apply-observer";
 import { deferCaddyApplyToBatch } from "./change-batch";
@@ -231,7 +232,6 @@ type ProxyHostRow = {
   sslForced: number;
   hstsEnabled: number;
   hstsSubdomains: number;
-  allowWebsocket: number;
   preserveHostHeader: number;
   skipHttpsHostnameValidation: number;
   meta: string | null;
@@ -1549,7 +1549,6 @@ async function buildProxyRoutes(
         { handler: 'log_append', key: WAF_TRANSACTION_LOG_FIELD, value: '{http.transaction_id}' },
         buildWafHandlerEntry(
           effectiveWaf,
-          Boolean(row.allowWebsocket),
           wafDirectiveSource(options.globalWaf ?? null, meta.waf, `proxy host "${row.name}" (${domains.join(", ")})`),
           wafExclusionsForHost(options.wafExclusions ?? [], row.id, meta.waf)
         )
@@ -2876,6 +2875,9 @@ export async function buildTlsAutomation(
   const acmeSettings = options.acmeSettings ?? await getAcmeSettings();
   const customAcmeUrl = acmeSettings?.caUrl?.trim() || null;
   const acmeRootPath = syncAcmeCaRootFile(acmeSettings?.caRootPem);
+  // Key type of the certificates Caddy obtains. Always set: without it Caddy
+  // generates ECDSA P-256 keys, which Ingressi no longer uses.
+  const keyType = effectiveAcmeKeyType(acmeSettings?.keyType);
 
   const applyAcmeOverrides = (issuer: Record<string, unknown>) => {
     if (customAcmeUrl) {
@@ -2911,6 +2913,7 @@ export async function buildTlsAutomation(
 
       policies.push({
         subjects,
+        key_type: keyType,
         issuers: [issuer]
       });
     }
@@ -2962,6 +2965,7 @@ export async function buildTlsAutomation(
 
       policies.push({
         subjects: subjectGroup,
+        key_type: keyType,
         issuers: [issuer]
       });
     }
@@ -3278,7 +3282,6 @@ async function buildCaddyDocumentFromDatabase() {
         sslForced: proxyHosts.sslForced,
         hstsEnabled: proxyHosts.hstsEnabled,
         hstsSubdomains: proxyHosts.hstsSubdomains,
-        allowWebsocket: proxyHosts.allowWebsocket,
         preserveHostHeader: proxyHosts.preserveHostHeader,
         skipHttpsHostnameValidation: proxyHosts.skipHttpsHostnameValidation,
         meta: proxyHosts.meta,
@@ -3343,7 +3346,6 @@ async function buildCaddyDocumentFromDatabase() {
     sslForced: h.sslForced ? 1 : 0,
     hstsEnabled: h.hstsEnabled ? 1 : 0,
     hstsSubdomains: h.hstsSubdomains ? 1 : 0,
-    allowWebsocket: h.allowWebsocket ? 1 : 0,
     preserveHostHeader: h.preserveHostHeader ? 1 : 0,
     skipHttpsHostnameValidation: h.skipHttpsHostnameValidation ? 1 : 0,
     meta: h.meta,

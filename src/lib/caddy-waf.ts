@@ -91,7 +91,7 @@ const CRS_DATA_OPERATORS = ['pmFromFile', 'pmf', 'ipMatchFromFile', 'ipMatchF'];
 // inline directive's relative argument is looked up as-is, so
 // `@owasp_crs/<name>` is served from the embedded rule set. A name the rule
 // set lacks fails to load, and Caddy then refuses the whole config, so only
-// the *.data files under rules/@owasp_crs in coraza-coreruleset v4.25.0 (the
+// the *.data files under rules/@owasp_crs in coraza-coreruleset v4.30.0 (the
 // version docker/caddy/go.mod pins) are accepted.
 const CRS_DATA_FILE_PREFIX = '@owasp_crs/';
 const CRS_DATA_FILES = new Set([
@@ -104,7 +104,6 @@ const CRS_DATA_FILES = new Set([
   'php-function-names-933150.data',
   'php-variables.data',
   'restricted-files.data',
-  'restricted-upload.data',
   'ruby-errors.data',
   'scanners-user-agents.data',
   'sql-errors.data',
@@ -427,7 +426,7 @@ function fileOperatorDropReason(line: string, options: CustomDirectiveFilterOpti
       : generic;
   }
   if (!CRS_DATA_FILES.has(argument)) {
-    return `${argument} is not a data file of the embedded OWASP CRS (coraza-coreruleset v4.25.0)`;
+    return `${argument} is not a data file of the embedded OWASP CRS (coraza-coreruleset v4.30.0)`;
   }
   if (options.crsLoaded === false) {
     return `${argument} is an embedded OWASP CRS data file, which only exists when the OWASP CRS is loaded`;
@@ -962,19 +961,6 @@ function tuningRuleIds(waf: WafSettings): Set<number> {
   return new Set(waf.load_owasp_crs ? crsTuningDirectives(resolveWafTuning(waf)).ruleIds : []);
 }
 
-/**
- * Caddy request matcher for a WebSocket upgrade handshake — the HTTP GET that
- * carries `Connection: Upgrade` and `Upgrade: websocket`.  Mirrors Caddy's own
- * built-in `@websockets` named matcher so detection matches what `reverse_proxy`
- * itself uses to switch into tunnel mode.
- */
-export const WEBSOCKET_UPGRADE_MATCHER: Record<string, unknown> = {
-  header: {
-    Connection: ['*Upgrade*'],
-    Upgrade: ['websocket'],
-  },
-};
-
 /** The rule id of RAW_BODY_RULE: outside the CRS and below the exclusion records' range. */
 export const RAW_BODY_RULE_ID = 1_899_999_000;
 
@@ -1154,43 +1140,16 @@ function reconcileInMemoryBodyLimit(directives: string, crsLoaded: boolean): str
 /**
  * Builds the handler-chain entry that applies the WAF for a proxy route.
  *
- * When allowWebsocket is true the WAF handler is wrapped in a non-terminal
- * subroute that only runs for NON-WebSocket requests.  WebSocket upgrades must
- * bypass the coraza handler ENTIRELY — not merely have the rule engine turned
- * off via `ctl:ruleEngine=off` (issue #195):
- *
- *   The coraza-caddy middleware wraps the response writer to inspect the
- *   upstream response (SecLang phase 3/4 rules).  That wrapper does not pass
- *   through the connection hijack that a `101 Switching Protocols` upgrade
- *   performs, so the raw WebSocket bytes leak out without the HTTP status line.
- *   The client sees a corrupt "HTTP/0.9" response and the handshake fails.
- *   Disabling only the rule engine leaves the response wrapper in place, so the
- *   connection is still mangled — routing around the handler is the only fix.
- *
- * Because a Caddy `subroute` compiles its inner routes with the OUTER `next`
- * handler as their continuation, the WAF handler still wraps the downstream
- * `reverse_proxy` for ordinary requests (response inspection preserved); only
- * the matched-out WebSocket upgrade skips it and falls straight through to the
- * next handler in the chain.
- *
- * When allowWebsocket is false the bare WAF handler is returned so WebSocket
- * upgrades are inspected (and potentially blocked) like any other request.
+ * Every request goes through the WAF, WebSocket upgrade handshakes included:
+ * upgrade headers are set by the client, so they say nothing about the
+ * request. coraza-caddy passes a 101 Switching Protocols response and the
+ * connection hijack through (since v2.6.1), which issue #195 once worked
+ * around by routing upgrades around the WAF.
  */
 export function buildWafHandlerEntry(
   waf: WafSettings,
-  allowWebsocket = false,
   source?: string | WafDirectiveSource,
   exclusions: readonly WafExclusionRule[] = []
 ): Record<string, unknown> {
-  const wafHandler = buildWafHandler(waf, source, exclusions);
-  if (!allowWebsocket) return wafHandler;
-  return {
-    handler: 'subroute',
-    routes: [
-      {
-        match: [{ not: [WEBSOCKET_UPGRADE_MATCHER] }],
-        handle: [wafHandler],
-      },
-    ],
-  };
+  return buildWafHandler(waf, source, exclusions);
 }
